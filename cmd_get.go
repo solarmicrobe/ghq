@@ -29,6 +29,10 @@ func doGet(ctx context.Context, cmd *cli.Command) error {
 		bare      = cmd.Bool("bare")
 		cleanBare = cmd.Bool("clean-bare")
 	)
+	ignoreHost, err := ignoreHostFromCommand(cmd)
+	if err != nil {
+		return err
+	}
 	// --clean-bare implies --bare. When both are set the intent is
 	// unambiguous but the classic --bare is redundant; emit a warning
 	// so users don't get silently different behavior than they typed.
@@ -43,15 +47,16 @@ func doGet(ctx context.Context, cmd *cli.Command) error {
 		bareMode = BareClassic
 	}
 	g := &getter{
-		update:    cmd.Bool("update"),
-		shallow:   cmd.Bool("shallow"),
-		ssh:       cmd.Bool("p"),
-		vcs:       cmd.String("vcs"),
-		silent:    silent,
-		branch:    cmd.String("branch"),
-		recursive: !cmd.Bool("no-recursive"),
-		bareMode:  bareMode,
-		partial:   cmd.String("partial"),
+		update:     cmd.Bool("update"),
+		shallow:    cmd.Bool("shallow"),
+		ssh:        cmd.Bool("p"),
+		vcs:        cmd.String("vcs"),
+		silent:     silent,
+		branch:     cmd.String("branch"),
+		recursive:  !cmd.Bool("no-recursive"),
+		bareMode:   bareMode,
+		partial:    cmd.String("partial"),
+		ignoreHost: ignoreHost,
 	}
 	if parallel {
 		// force silent in parallel import
@@ -123,7 +128,7 @@ func doGet(ctx context.Context, cmd *cli.Command) error {
 	}
 	if andLook {
 		if argCnt > 1 && firstArg != "" {
-			return look(firstArg, g.bareMode)
+			return lookWithOption(firstArg, g.bareMode, g.ignoreHost)
 		}
 		if argCnt == 1 && getInfo.localRepository != nil {
 			return lookByLocalRepository(getInfo.localRepository)
@@ -168,6 +173,10 @@ func detectShell() string {
 }
 
 func look(name string, mode BareMode) error {
+	return lookWithOption(name, mode, false)
+}
+
+func lookWithOption(name string, mode BareMode, ignoreHost bool) error {
 	var (
 		reposFound []*LocalRepository
 		mu         sync.Mutex
@@ -184,7 +193,7 @@ func look(name string, mode BareMode) error {
 
 	if len(reposFound) == 0 {
 		if url, err := newURL(name, false, false); err == nil {
-			repo, err := LocalRepositoryFromURL(url, mode)
+			repo, err := lookupLocalRepositoryForURL(url, mode == BareClassic, ignoreHost)
 			if err != nil {
 				return err
 			}

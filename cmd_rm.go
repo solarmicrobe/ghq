@@ -30,6 +30,10 @@ func removeRepository(cmd *cli.Command, name string) error {
 		w    = cmd.Root().Writer
 		bare = cmd.Bool("bare")
 	)
+	ignoreHost, err := ignoreHostFromCommand(cmd)
+	if err != nil {
+		return err
+	}
 
 	if name == "" {
 		return fmt.Errorf("repository name is required")
@@ -44,7 +48,7 @@ func removeRepository(cmd *cli.Command, name string) error {
 		return err
 	}
 
-	localRepo, err := LocalRepositoryFromURL(u, bareModeFromClassicBool(bare))
+	localRepo, err := lookupLocalRepositoryForURL(u, bare, ignoreHost)
 	if err != nil {
 		return err
 	}
