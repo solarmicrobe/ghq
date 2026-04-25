@@ -105,51 +105,19 @@ func bareModeFromClassicBool(bare bool) BareMode {
 	return BareNone
 }
 
-// LocalRepositoryFromURL resolve LocalRepository from URL
+// MaybeLocalRepositoryFromFullPath resolves a managed local repository from a file path.
+// If the path is not under any ghq-managed root, it returns (nil, nil).
+func MaybeLocalRepositoryFromFullPath(fullPath string, backend *VCSBackend) (*LocalRepository, error) {
+	repo, err := LocalRepositoryFromFullPath(fullPath, backend)
+	if err != nil && strings.HasPrefix(err.Error(), "no local repository found for: ") {
+		return nil, nil
+	}
+	return repo, err
+}
+
+// LocalRepositoryFromURL resolves a local repository using the selected bare layout.
 func LocalRepositoryFromURL(remoteURL *url.URL, mode BareMode) (*LocalRepository, error) {
-	relPath, err := localRepositoryRelPathFromURL(remoteURL)
-	if err != nil {
-		return nil, err
-	}
-	if mode == BareClassic {
-		// Force to append ".git" even if remoteURL does not end with ".git".
-		relPath = relPath + ".git"
-	}
-
-	var (
-		localRepository *LocalRepository
-		mu              sync.Mutex
-	)
-	// Find existing local repository first
-	if err := walkAllLocalRepositories(func(repo *LocalRepository) {
-		if repo.RelPath == relPath {
-			mu.Lock()
-			localRepository = repo
-			mu.Unlock()
-		}
-	}); err != nil {
-		return nil, err
-	}
-
-	if localRepository != nil {
-		return localRepository, nil
-	}
-	var remoteURLStr = remoteURL.String()
-	if remoteURL.Scheme == "codecommit" {
-		remoteURLStr = remoteURL.Opaque
-	}
-	prim, err := getRoot(remoteURLStr)
-	if err != nil {
-		return nil, err
-	}
-
-	// No local repository found, returning new one
-	return &LocalRepository{
-		FullPath:  filepath.Join(prim, relPath),
-		RelPath:   relPath,
-		RootPath:  prim,
-		PathParts: strings.Split(relPath, "/"),
-	}, nil
+	return localRepositoryForURL(remoteURL, mode == BareClassic, false)
 }
 
 // localRepositoryRelPathFromURL validates URL components before cleaning the
@@ -506,4 +474,15 @@ func primaryLocalRepositoryRoot() (string, error) {
 		return "", err
 	}
 	return roots[0], nil
+}
+
+func (repo *LocalRepository) HasHostPathPrefix() bool {
+	return len(repo.PathParts) >= 3 && looksLikeAuthorityPattern.MatchString(repo.PathParts[0])
+}
+
+func (repo *LocalRepository) HostlessRelPath() string {
+	if repo.HasHostPathPrefix() {
+		return strings.Join(repo.PathParts[1:], "/")
+	}
+	return strings.Join(repo.PathParts, "/")
 }
