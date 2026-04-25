@@ -223,6 +223,26 @@ func TestCommandGet(t *testing.T) {
 			}
 		},
 	}, {
+		name: "clean-bare with ignore-host",
+		scenario: func(t *testing.T, tmpRoot string, cloneArgs *_cloneArgs, updateArgs *_updateArgs) {
+			localDir := filepath.Join(tmpRoot, "motemen", "ghq-test-repo", ".git")
+
+			app.Run(context.Background(), []string{"", "get", "--clean-bare", "--ignore-host", "motemen/ghq-test-repo"})
+
+			expect := "https://github.com/motemen/ghq-test-repo"
+			if cloneArgs.remote.String() != expect {
+				t.Errorf("got: %s, expect: %s", cloneArgs.remote, expect)
+			}
+			if filepath.ToSlash(cloneArgs.local) != filepath.ToSlash(localDir) {
+				t.Errorf("got: %s, expect: %s", filepath.ToSlash(cloneArgs.local), filepath.ToSlash(localDir))
+			}
+			// --clean-bare implies --bare at the git-invocation layer:
+			// the resulting repo must be a bare git repository.
+			if !cloneArgs.bare {
+				t.Errorf("cloneArgs.bare should be true (--clean-bare implies --bare)")
+			}
+		},
+	}, {
 		name: "clean-bare",
 		scenario: func(t *testing.T, tmpRoot string, cloneArgs *_cloneArgs, updateArgs *_updateArgs) {
 			localDir := filepath.Join(tmpRoot, "github.com", "motemen", "ghq-test-repo", ".git")

@@ -105,53 +105,50 @@ func bareModeFromClassicBool(bare bool) BareMode {
 	return BareNone
 }
 
-// LocalRepositoryFromURL resolve LocalRepository from URL
+// MaybeLocalRepositoryFromFullPath resolves a managed local repository from a file path.
+// If the path is not under any ghq-managed root, it returns (nil, nil).
+func MaybeLocalRepositoryFromFullPath(fullPath string, backend *VCSBackend) (*LocalRepository, error) {
+	repo, err := LocalRepositoryFromFullPath(fullPath, backend)
+	if err != nil && strings.HasPrefix(err.Error(), "no local repository found for: ") {
+		return nil, nil
+	}
+	return repo, err
+}
+
+// LocalRepositoryFromURL resolves a local repository using the selected bare layout.
 func LocalRepositoryFromURL(remoteURL *url.URL, mode BareMode) (*LocalRepository, error) {
-	pathParts := append(
-		[]string{remoteURL.Hostname()}, strings.Split(remoteURL.Path, "/")...,
-	)
-	relPath := strings.TrimSuffix(filepath.Join(pathParts...), ".git")
-	pathParts[len(pathParts)-1] = strings.TrimSuffix(pathParts[len(pathParts)-1], ".git")
-	if mode == BareClassic {
-		// Force to append ".git" even if remoteURL does not end with ".git".
-		relPath = relPath + ".git"
-		pathParts[len(pathParts)-1] = pathParts[len(pathParts)-1] + ".git"
-	}
+	return localRepositoryForURL(remoteURL, mode == BareClassic, false)
+}
 
-	var (
-		localRepository *LocalRepository
-		mu              sync.Mutex
-	)
-	// Find existing local repository first
-	if err := walkAllLocalRepositories(func(repo *LocalRepository) {
-		if repo.RelPath == relPath {
-			mu.Lock()
-			localRepository = repo
-			mu.Unlock()
+// localRepositoryRelPathFromURL validates URL components before cleaning the
+// path, then returns a relative path with the repository's .git suffix removed.
+func localRepositoryRelPathFromURL(remoteURL *url.URL) (string, error) {
+	host := filepath.ToSlash(remoteURL.Hostname())
+	if strings.Contains(host, "/") {
+		return "", fmt.Errorf("invalid repository path in URL %q: path separators in hostname", remoteURL.String())
+	}
+	repoPath := strings.TrimRight(filepath.ToSlash(remoteURL.Path), "/")
+	pathParts := append([]string{host}, strings.Split(repoPath, "/")...)
+	last := len(pathParts) - 1
+	pathParts[last] = strings.TrimSuffix(pathParts[last], ".git")
+	if pathParts[last] == "" {
+		return "", fmt.Errorf("invalid repository path in URL %q: missing repository name", remoteURL.String())
+	}
+	for _, part := range pathParts {
+		if part == "." || part == ".." {
+			return "", fmt.Errorf("invalid repository path in URL %q: dot path components are not allowed", remoteURL.String())
 		}
-	}); err != nil {
-		return nil, err
+		// Windows normalization can remove trailing periods and spaces,
+		// making these names alias other directories.
+		if filepath.Separator == '\\' && strings.TrimRight(part, ". ") != part {
+			return "", fmt.Errorf("invalid repository path in URL %q: trailing periods or spaces are not allowed on Windows", remoteURL.String())
+		}
 	}
-
-	if localRepository != nil {
-		return localRepository, nil
+	relPath := filepath.Join(pathParts...)
+	if !filepath.IsLocal(relPath) {
+		return "", fmt.Errorf("invalid repository path in URL %q: must be below ghq root", remoteURL.String())
 	}
-	var remoteURLStr = remoteURL.String()
-	if remoteURL.Scheme == "codecommit" {
-		remoteURLStr = remoteURL.Opaque
-	}
-	prim, err := getRoot(remoteURLStr)
-	if err != nil {
-		return nil, err
-	}
-
-	// No local repository found, returning new one
-	return &LocalRepository{
-		FullPath:  filepath.Join(prim, relPath),
-		RelPath:   relPath,
-		RootPath:  prim,
-		PathParts: pathParts,
-	}, nil
+	return filepath.ToSlash(relPath), nil
 }
 
 func getRoot(u string) (string, error) {
@@ -472,4 +469,15 @@ func primaryLocalRepositoryRoot() (string, error) {
 		return "", err
 	}
 	return roots[0], nil
+}
+
+func (repo *LocalRepository) HasHostPathPrefix() bool {
+	return len(repo.PathParts) >= 3 && looksLikeAuthorityPattern.MatchString(repo.PathParts[0])
+}
+
+func (repo *LocalRepository) HostlessRelPath() string {
+	if repo.HasHostPathPrefix() {
+		return strings.Join(repo.PathParts[1:], "/")
+	}
+	return strings.Join(repo.PathParts, "/")
 }

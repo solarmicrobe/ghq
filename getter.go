@@ -27,6 +27,7 @@ type getInfo struct {
 type getter struct {
 	update, shallow, silent, ssh, recursive bool
 	bareMode                                BareMode
+	ignoreHost                              bool
 	vcs, branch, partial                    string
 }
 
@@ -52,7 +53,7 @@ func (g *getter) get(ctx context.Context, argURL string) (getInfo, error) {
 // If isShallow is true, does shallow cloning. (no effect if already cloned or the VCS is Mercurial and git-svn)
 func (g *getter) getRemoteRepository(ctx context.Context, remote RemoteRepository, branch string) (getInfo, error) {
 	remoteURL := remote.URL()
-	local, err := LocalRepositoryFromURL(remoteURL, g.bareMode)
+	local, err := localRepositoryForURL(remoteURL, g.bareMode == BareClassic, g.ignoreHost)
 	if err != nil {
 		return getInfo{}, err
 	}
@@ -94,8 +95,20 @@ func (g *getter) getRemoteRepository(ctx context.Context, remote RemoteRepositor
 				return getInfo{}, err
 			}
 		}
-		if l := detectLocalRepoRoot(remoteURL.Path, repoURL.Path); l != "" {
-			localRepoRoot = filepath.Join(local.RootPath, remoteURL.Hostname(), l)
+		// A canonical URL without path components has no repository path
+		// to map; retain the already validated local path for go-import roots.
+		if strings.Trim(filepath.ToSlash(repoURL.Path), "/") != "" {
+			if _, err := localRepositoryRelPathFromURL(repoURL); err != nil {
+				return getInfo{}, fmt.Errorf("invalid canonical repository URL for %q: %w", remoteURL.String(), err)
+			}
+			if l := detectLocalRepoRoot(remoteURL.Path, repoURL.Path); l != "" {
+				rootParts := []string{local.RootPath}
+				if !g.ignoreHost {
+					rootParts = append(rootParts, remoteURL.Hostname())
+				}
+				rootParts = append(rootParts, splitRepoPath(l)...)
+				localRepoRoot = filepath.Join(rootParts...)
+			}
 		}
 
 		// localRepoRoot at this point does NOT include the bare-mode

@@ -450,3 +450,131 @@ func TestLocalRepositoryRoots_URLMatchLocalRepositoryRoots(t *testing.T) {
 		t.Errorf("localRepositoryRoots(true) = %+v, want: %+v", got, want)
 	}
 }
+
+func TestLocalRepositoryFromURLPathBoundary(t *testing.T) {
+	setRepositoryPathTestRoot(t, newTempDir(t))
+	refs := []string{
+		"https://example.com",
+		"https://github.com/../../outside",
+		"https://github.com/..%2f..%2foutside",
+		"https://github.com/owner/%2e/repo.git",
+		"https://github.com/owner/../repo.git",
+		"https://github.com/../owner/repo.git",
+		"https://github.com/.git",
+		"https://github.com/owner/..git",
+		"https://github.com/owner/...git",
+		"file:///",
+	}
+	if runtime.GOOS == "windows" {
+		refs = append(refs,
+			"https://github.com/owner/%5c..",
+			"file:///C:/outside",
+			"https://github.com/%2e%2e%20/%2e%2e%20/outside",
+			"https://github.com/owner/repo%20.git",
+			"https://github.com/owner/repo..git")
+	}
+	for _, ref := range refs {
+		t.Run(ref, func(t *testing.T) {
+			repo, err := LocalRepositoryFromURL(mustParseURL(ref), BareNone)
+			if err == nil || repo != nil {
+				t.Fatalf("unsafe URL returned repository %v, error %v", repo, err)
+			}
+			if !strings.Contains(err.Error(), ref) {
+				t.Errorf("error does not identify input URL: %v", err)
+			}
+		})
+	}
+}
+
+func TestLocalRepositoryFromURLValidPaths(t *testing.T) {
+	root := newTempDir(t)
+	setRepositoryPathTestRoot(t, root)
+	for _, tc := range []struct {
+		ref   string
+		parts []string
+	}{
+		{"https://github.com//owner//repo.git/", []string{"github.com", "owner", "repo"}},
+		{"https://github.com/owner/..git.git", []string{"github.com", "owner", "..git"}},
+		{"https://example.com/repo.git", []string{"example.com", "repo"}},
+		{"file:///owner/repo.git", []string{"owner", "repo"}},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			repo, err := LocalRepositoryFromURL(mustParseURL(tc.ref), BareNone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.Join(tc.parts, "/")
+			if repo.RelPath != want || repo.FullPath != filepath.Join(root, filepath.FromSlash(want)) || !reflect.DeepEqual(repo.PathParts, tc.parts) {
+				t.Errorf("repository = %+v, want relative path %q and parts %q", repo, want, tc.parts)
+			}
+		})
+	}
+}
+
+func TestLocalRepositoryForURLIgnoreHost(t *testing.T) {
+	defer func(orig []string) { _localRepositoryRoots = orig }(_localRepositoryRoots)
+	tmproot := newTempDir(t)
+	_localRepositoryRoots = []string{tmproot}
+
+	repo, err := localRepositoryForURL(mustParseURL("https://github.com/motemen/ghq.git"), false, true)
+	if err != nil {
+		t.Fatalf("localRepositoryForURL returned error: %v", err)
+	}
+
+	want := filepath.Join(tmproot, "motemen", "ghq")
+	if repo.FullPath != want {
+		t.Fatalf("FullPath = %q, want %q", repo.FullPath, want)
+	}
+	if repo.RelPath != "motemen/ghq" {
+		t.Fatalf("RelPath = %q, want %q", repo.RelPath, "motemen/ghq")
+	}
+}
+
+func TestLocalRepositoryForURLIgnoreHostCollision(t *testing.T) {
+	defer func(orig []string) { _localRepositoryRoots = orig }(_localRepositoryRoots)
+	tmproot := newTempDir(t)
+	_localRepositoryRoots = []string{tmproot}
+
+	if err := os.MkdirAll(filepath.Join(tmproot, "gitlab.com", "motemen", "ghq", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := localRepositoryForURL(mustParseURL("https://github.com/motemen/ghq.git"), false, true)
+	if err == nil || !strings.Contains(err.Error(), "ignore-host naming collision") {
+		t.Fatalf("expected ignore-host collision error, got: %v", err)
+	}
+}
+
+func TestLookupLocalRepositoryForURLIgnoreHostFindsLegacyLayout(t *testing.T) {
+	defer func(orig []string) { _localRepositoryRoots = orig }(_localRepositoryRoots)
+	tmproot := newTempDir(t)
+	_localRepositoryRoots = []string{tmproot}
+
+	legacy := filepath.Join(tmproot, "github.com", "motemen", "ghq")
+	if err := os.MkdirAll(filepath.Join(legacy, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	repo, err := lookupLocalRepositoryForURL(mustParseURL("https://github.com/motemen/ghq.git"), false, true)
+	if err != nil {
+		t.Fatalf("lookupLocalRepositoryForURL returned error: %v", err)
+	}
+	if repo.FullPath != legacy {
+		t.Fatalf("FullPath = %q, want %q", repo.FullPath, legacy)
+	}
+}
+
+func TestIgnoreHostRejectsUnsafePaths(t *testing.T) {
+	setRepositoryPathTestRoot(t, newTempDir(t))
+	for _, ref := range []string{"https://github.com/../../outside", "https://github.com/owner/../repo.git", "https://github.com/owner/..git", "https://github.com/.git"} {
+		t.Run(ref, func(t *testing.T) {
+			u := mustParseURL(ref)
+			if repo, err := localRepositoryForURL(u, false, true); err == nil || repo != nil {
+				t.Fatalf("unsafe create: repo %v, error %v", repo, err)
+			}
+			if repo, err := lookupLocalRepositoryForURL(u, false, true); err == nil || repo != nil {
+				t.Fatalf("unsafe lookup: repo %v, error %v", repo, err)
+			}
+		})
+	}
+}
