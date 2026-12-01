@@ -9,7 +9,7 @@ import (
 	"github.com/x-motemen/ghq/logger"
 )
 
-const version = "1.12.0"
+var version = "1.12.0+ignore-host.symlink"
 
 var revision = "HEAD"
 
