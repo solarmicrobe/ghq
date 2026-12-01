@@ -23,7 +23,11 @@ jobs:
         go-version-file: go.mod
     - name: prepare release build
       id: build
-      run: echo "revision=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      env:
+        RELEASE_TAG: ${{ github.ref_name }}
+      run: |
+        echo "revision=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+        echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
     - name: build release archives
       id: goxz
       uses: Songmu/goxz@b7b74d681760746882693f3db7c94a0888a4b714 # v0.13.0
@@ -32,7 +36,7 @@ jobs:
         arch: amd64,arm64
         packages: .
         include: misc/bash/_ghq,misc/zsh/_ghq
-        build-ldflags: -s -w -X main.revision=${{ steps.build.outputs.revision }}
+        build-ldflags: -s -w -X main.version=${{ steps.build.outputs.version }} -X main.revision=${{ steps.build.outputs.revision }}
         static: true
         zip: true
         checksum: false

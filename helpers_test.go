@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 )
 
