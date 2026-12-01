@@ -2,6 +2,13 @@ name: release build
 
 on:
   workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ''
+      artifact-name:
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -23,7 +30,12 @@ jobs:
         go-version-file: go.mod
     - name: prepare release build
       id: build
-      run: echo "revision=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      env:
+        RELEASE_TAG: ${{ github.ref_name }}
+        BUILD_VERSION: ${{ inputs.version }}
+      run: |
+        echo "revision=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+        echo "version=${BUILD_VERSION:-${RELEASE_TAG#v}}" >> "$GITHUB_OUTPUT"
     - name: build release archives
       id: goxz
       uses: Songmu/goxz@v0.13.0
@@ -32,7 +44,7 @@ jobs:
         arch: amd64,arm64
         packages: .
         include: misc/bash/_ghq,misc/zsh/_ghq
-        build-ldflags: -s -w -X main.revision=${{ steps.build.outputs.revision }}
+        build-ldflags: -s -w -X main.version=${{ steps.build.outputs.version }} -X main.revision=${{ steps.build.outputs.revision }}
         static: true
         zip: true
         checksum: false
@@ -46,7 +58,7 @@ jobs:
     - name: upload release artifacts
       uses: actions/upload-artifact@v7.0.2
       with:
-        name: release-${{ github.ref_name }}
+        name: ${{ inputs.artifact-name || format('release-{0}', github.ref_name) }}
         path: "${{ steps.goxz.outputs.output-dir }}/*"
         if-no-files-found: error
         retention-days: 1
