@@ -1,5 +1,7 @@
+VERSION = $(shell sed -n 's/^var version = "\(.*\)"/\1/p' main.go)
+BUILD_VERSION ?= $(if $(RELEASE_TAG),$(patsubst v%,%,$(RELEASE_TAG)),$(VERSION))
 CURRENT_REVISION = $(shell git rev-parse --short HEAD)
-BUILD_LDFLAGS = "-s -w -X main.revision=$(CURRENT_REVISION)"
+BUILD_LDFLAGS = "-s -w -X main.version=$(BUILD_VERSION) -X main.revision=$(CURRENT_REVISION)"
 VERBOSE_FLAG = $(if $(VERBOSE),-v)
 u := $(if $(update),-u)
 

@@ -1,0 +1,127 @@
+name: integration release
+
+on:
+  push:
+    branches: [integration/latest]
+  workflow_dispatch:
+
+concurrency:
+  group: integration-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/integration/latest'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - id: version
+      run: |
+        git fetch --no-tags https://github.com/x-motemen/ghq.git '+refs/tags/v*:refs/tags/upstream/v*'
+        base=$(git describe --tags --abbrev=0 --match 'upstream/v[0-9]*' --exclude '*+*' --exclude '*-*')
+        echo "version=${base#upstream/v}-dev.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}.g$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/release-build.yaml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      artifact-name: integration-${{ github.run_id }}-${{ github.run_attempt }}
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+      BUILD_SHA: ${{ github.sha }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - name: check current integration
+      id: current
+      run: |
+        current_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/integration/latest" --jq .object.sha)
+        if [ "${current_sha}" = "${BUILD_SHA}" ]; then
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Skipping superseded integration build ${BUILD_SHA}"
+        fi
+    - uses: actions/download-artifact@v8.0.2
+      if: steps.current.outputs.publish == 'true'
+      with:
+        name: integration-${{ github.run_id }}-${{ github.run_attempt }}
+        path: release
+    - name: move rolling integration tag
+      if: steps.current.outputs.publish == 'true'
+      run: |
+        count=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/integration-latest" --jq '[.[] | select(.ref == "refs/tags/integration-latest")] | length')
+        if [ "${count}" = 0 ]; then
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref=refs/tags/integration-latest -f sha="${BUILD_SHA}"
+        else
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/integration-latest" -f sha="${BUILD_SHA}" -F force=true
+        fi
+    - name: write build manifest
+      if: steps.current.outputs.publish == 'true'
+      run: |
+        checksums=$(
+          for archive in release/ghq_*.zip; do
+            digest=$(sha256sum "${archive}" | cut -d ' ' -f 1)
+            jq -n --arg key "${archive#release/}" --arg value "${digest}" '{key: $key, value: $value}'
+          done | jq -s from_entries
+        )
+        jq -n --arg version "${BUILD_VERSION}" --arg sha "${BUILD_SHA}" \
+          --argjson run_id "${GITHUB_RUN_ID}" --argjson attempt "${GITHUB_RUN_ATTEMPT}" \
+          --argjson checksums "${checksums}" \
+          '{version: $version, sha: $sha, run_id: $run_id, attempt: $attempt, checksums: $checksums}' > release/build-info.json
+    - name: replace integration assets
+      if: steps.current.outputs.publish == 'true'
+      uses: tcnksm/ghr@v0.18.5
+      with:
+        owner: ${{ github.repository_owner }}
+        repository: ${{ github.event.repository.name }}
+        tag: integration-latest
+        commitish: ${{ github.event.repository.default_branch }}
+        token: ${{ github.token }}
+        path: release
+        name: Integration Latest
+        body: "Rolling integration/latest build ${{ needs.prepare.outputs.version }} from ${{ github.sha }}. Assets are replaced on each successful build."
+        prerelease: true
+        latest: 'false'
+        replace: true
+    - name: update rolling release notes
+      if: steps.current.outputs.publish == 'true'
+      env:
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        gh release edit integration-latest --repo "${GITHUB_REPOSITORY}" \
+          --target "${DEFAULT_BRANCH}" --prerelease --latest=false --title 'Integration Latest' \
+          --notes "Rolling integration/latest build ${BUILD_VERSION} from ${BUILD_SHA}. Assets are replaced on each successful build."
+    - name: dispatch integration tap update
+      if: steps.current.outputs.publish == 'true'
+      env:
+        TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_DISPATCH_TOKEN }}
+      run: |
+        test -n "${TAP_TOKEN}"
+        jq -n --arg sha "${BUILD_SHA}" --arg repository "${GITHUB_REPOSITORY}" \
+          '{event_type: "ghq_integration", client_payload: {tag: "integration-latest", sha: $sha, repository: $repository}}' |
+          curl -fsSL -X POST -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${TAP_TOKEN}" -H "X-GitHub-Api-Version: 2026-03-10" \
+            https://api.github.com/repos/solarmicrobe/homebrew-tap/dispatches --data-binary @-
