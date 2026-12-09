@@ -30,8 +30,15 @@ a revision on every maintenance run.
 The canonical tap remains `solarmicrobe/homebrew-tap`:
 
 - `solarmicrobe/tap/ghq` follows the latest stable tagged fork release.
-- `solarmicrobe/tap/ghq@latest` aliases the keg-only `ghq-latest` formula and follows
-  successful `integration/latest` builds. It can coexist with stable `ghq`.
+- `solarmicrobe/tap/ghq@latest` aliases `ghq-latest` and follows successful
+  `integration/latest` builds.
+- Neither formula is keg-only. Selecting this tap authorizes the fork to replace
+  Homebrew's `ghq` command and its completion links. Both channels may be installed,
+  but only one owns the command link. To switch installed channels, unlink both
+  `ghq` and `ghq-latest`, then link the selected tap formula with `--overwrite`.
+  Installing or reinstalling either channel may also select it. Do not reintroduce
+  keg-only isolation or change a separate Go-installed executable or shell PATH
+  without user authorization.
 
 The release workflows send `ghq_release` and `ghq_integration` repository dispatch
 events respectively. Verify the receiving workflow's checksum, install, and test
